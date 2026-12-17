@@ -65,6 +65,12 @@ explicit request for AUTONOMOUS mode without asking again.
 
 Read `metadata.yaml` for all parameters. Read `optimization_log.md` — understand current scores and consecutive-rejection count. Read `DEPLOYMENT_INSTRUCTIONS.md` if present.
 
+<!-- agent-ground-truth-check -->
+Ground truth: if `metadata.yaml` has no `gt_check_mode`, run the ground-truth check's pre branch once now
+(`../agent-ground-truth-check/SKILL.md`: triage, ask `GT-CHECK-PRE-ASK`, `pre --mode <chosen>`)
+and record it. Every mini-batch below is sampled from `<EVAL_TABLE>_RESOLVED`.
+<!-- /agent-ground-truth-check -->
+
 ### Step 2: Resume or Initialize
 
 Check if `gepa_state.json` exists in `<WORKSPACE_ROOT>/<AGENT_DIR>/`:
@@ -166,8 +172,17 @@ these are disposable candidates, not a production write.
 
 Load `references/mini-batch-strategy.md` for stratification rules and rotation constraints.
 
+<!-- agent-ground-truth-check -->
+First refresh dynamic ground truth, from `../agent-ground-truth-check`:
+`uv run python scripts/gt_check.py pre --connection <CONNECTION> --eval-table <DATABASE>.<SCHEMA>.<EVAL_TABLE> --agent <DATABASE>.<SCHEMA>.<AGENT_NAME> --mode skip --if-stale`.
+Stop on `BLOCKED`. `ROW_FAILURES`: INTERACTIVE stops; AUTONOMOUS re-runs with `--auto-exclude`.
+Candidates are only compared within a generation, and each
+generation's batch is frozen from the resolved table, so an epoch change between generations is
+fine; log it in `gepa_state.json` for Step 13.
+<!-- /agent-ground-truth-check -->
+
 ```bash
-python scripts/sample_batch.py <DATABASE> <SCHEMA> <EVAL_TABLE> \
+python scripts/sample_batch.py <DATABASE> <SCHEMA> <EVAL_TABLE>_RESOLVED \
   <DEV_SPLIT_VALUE> --batch-pct 0.30 --generation <G> \
   --history-file <WORKSPACE_ROOT>/<AGENT_DIR>/gepa_state.json \
   --id-column TEST_ID
@@ -260,6 +275,30 @@ WHERE METRIC_NAME IS NOT NULL;
 
 Repeat for each candidate in the generation.
 
+<!-- agent-ground-truth-check -->
+After collecting all candidates' scores for this generation, run `post` once over every
+candidate's run (`../agent-ground-truth-check`). Each candidate is its own agent, so name it
+with `AGENT=RUN`; one call checks all candidates against one row set:
+
+```bash
+uv run python scripts/gt_check.py post --connection <CONNECTION> \
+  --eval-table <DATABASE>.<SCHEMA>.<EVAL_TABLE> --agent <DATABASE>.<SCHEMA>.<AGENT_NAME> \
+  --run-name <AGENT_NAME>_GEPA_CAND_1=gepa_gen<G>_cand1 --run-name <AGENT_NAME>_GEPA_CAND_2=gepa_gen<G>_cand2 \
+  [... through <AGENT_NAME>_GEPA_CAND_<N>=gepa_gen<G>_cand<N>] \
+  [--auto-exclude] --report-file post_gen<G>.json
+```
+
+- Mutation failure context (from `optimization_log.md` / `gepa_state.json`) uses only
+  `agent_wrong_test_ids` from the post report.
+- Build Step 9's `<scores_json>` from each candidate's `scores.<label>.adjusted`: rows with
+  wrong ground truth or drifted data then count for no candidate.
+- `GT_WRONG` rows fail for every candidate equally — record them as `gt_wrong_ids` in
+  `gepa_state.json` and exclude them from candidate comparisons and mutation prompts rather
+  than letting them shape which candidate wins or which operators fire.
+- If `--auto-exclude` runs, the dataset epoch changes (`GT-CHECK-EPOCH-CHANGE`); log it in
+  `gepa_state.json`. The next comparison needs a fresh baseline (see Step 13 epoch note).
+<!-- /agent-ground-truth-check -->
+
 ---
 
 ## Phase 3: Select and Evolve
@@ -344,6 +383,20 @@ Run FULL dev eval (all `<RUNS_PER_SPLIT>` runs) against `<AGENT_NAME>_GEPA_WINNE
 pattern as `agent-optimizer` optimize/SKILL.md Step 2. Run FULL test eval against the same
 candidate — same as `agent-optimizer` optimize/SKILL.md Step 8. Production is untouched
 throughout.
+
+<!-- agent-ground-truth-check -->
+The accept/reject test compares the winner with the baseline, so both must be judged against the
+same answers. Run that Step 2 refresh (`pre --mode skip --if-stale`) first. If the epoch
+differs from the one the baseline was scored on (`GT-CHECK-EPOCH-CHANGE`), re-run the baseline
+agent on the current epoch before Step 14.
+<!-- /agent-ground-truth-check -->
+
+<!-- agent-ground-truth-check -->
+After full DEV and TEST evals complete, run `post` on both sets of runs
+(`../agent-ground-truth-check`) and report both `raw` and `adjusted` scores (excluding
+`GT_WRONG`, `UNSCORED`, `DRIFTED` rows). The accept/reject comparison in Step 14 uses
+`adjusted` scores on the same row set for winner and baseline.
+<!-- /agent-ground-truth-check -->
 
 ### Step 14: Accept/Reject
 

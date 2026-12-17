@@ -70,6 +70,23 @@ Every OPERATOR_REQUIRED gate that fires (in INTERACTIVE mode) must log the opera
 | `EVAL-GROUND-TRUTH-VALIDATE` | Generated ground truth rows contain NULL answers or zero-confidence | **AUTO_RESOLVE** | Skip invalid rows; log count as `[AUTO-RESOLVED: EVAL-GROUND-TRUTH-VALIDATE → skipped N rows]` |
 | `EVAL-ROLLBACK-CLONE` | Offer to clone DB before replacing eval table | **AUTO_REMEDIATE** | Execute `CREATE TABLE <name>_BACKUP_<ts> CLONE <name>` before overwrite; no prompt in AUTONOMOUS |
 
+<!-- agent-ground-truth-check -->
+### Ground-Truth Check Gates
+
+`skills/agent-ground-truth-check` runs at two points: `pre` before every eval launch (ask, check, launch on `<EVAL_TABLE>_RESOLVED`), and `post` after every run, before any failure analysis (ask, then classify each failing row as a ground-truth or an agent problem).
+
+| Gate ID | Description | Classification | Default (AUTONOMOUS) |
+|---|---|---|---|
+| `GT-CHECK-PRE-ASK` | Before an eval launch (once per optimizer loop): check the ground truth? Full / Standard / Skip | **AUTO_RESOLVE** | Use triage's `recommended_mode`, a deterministic function of table state: full until a full/standard check is on record or after the eval table or a semantic view changes, otherwise skip (later phases run after the initial check). Log `[AUTO-RESOLVED: GT-CHECK-PRE-ASK → <mode>]`. Every mode is read-only apart from the derived `_RESOLVED` and issues tables |
+| `GT-CHECK-BLOCKER` | Setup or config finding that invalidates the run (eval table outside the agent's schema, missing semantic view, tool without warehouse, v1 metric, launch view on the unresolved table, more than `--max-exclude-share` of rows auto-excluded) | **TERMINATE** | — |
+| `GT-CHECK-ROW-FAIL` | Rows the run can't score correctly (unknown or legacy tool name, SQL that doesn't compile, semantic view gap, DEV/TEST leak, dynamic row that won't resolve) | **AUTO_RESOLVE** | INTERACTIVE asks: fix the rows, or exclude them with `--exclude`. AUTONOMOUS builds rather than repairs: `pre --auto-exclude` leaves the rows out (one copy of a DEV/TEST duplicate is kept), records them in `<EVAL_TABLE>_GT_ISSUES`, and the final report lists them. Reversible: only the derived resolved table changes, and an exclusion lapses when the row is edited |
+| `GT-CHECK-WARN-PROCEED` | Warnings only (stale-prone time-relative rows, value mismatches, unpinned versions) | **AUTO_RESOLVE** | Proceed; log counts by code |
+| `GT-CHECK-RESOLVE` | Build `<EVAL_TABLE>_RESOLVED` via staging and `CREATE OR REPLACE ... COPY GRANTS` | **AUTO_REMEDIATE** | Execute: derived and additive; the source table is never written; a failure leaves the previous resolved table |
+| `GT-CHECK-EPOCH-CHANGE` | A loop resolve found that a dynamic answer or the eval table changed since the last iteration | **AUTO_RESOLVE** | Rebuild, then run a fresh baseline before comparing iterations; log both epochs |
+| `GT-CHECK-POST-ASK` | After an eval run completes: check failing rows' ground truth before failure analysis? (Check recommended / Skip) | **AUTO_RESOLVE** | INTERACTIVE: "N rows failed. Check their ground truth before analyzing why?" Skipped when nothing failed. AUTONOMOUS: always run post; log `[AUTO-RESOLVED: GT-CHECK-POST-ASK → check]` |
+| `GT-CHECK-REPAIR` | `post` returned `decision = GT_ISSUES` — at least one failing row has wrong ground truth | **AUTO_RESOLVE** | INTERACTIVE: repair rows through `GT-INDEPENDENT-EVIDENCE` then `GT-FINAL-APPROVAL` before failure analysis, or exclude with pre's `--exclude`. AUTONOMOUS: re-run post with `--auto-exclude`, continue, list excluded rows in final report |
+<!-- /agent-ground-truth-check -->
+
 ### Agent Optimization Gates
 
 | Gate ID | Description | Classification | Default (AUTONOMOUS) |

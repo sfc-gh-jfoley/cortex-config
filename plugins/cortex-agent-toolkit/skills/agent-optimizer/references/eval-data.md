@@ -185,6 +185,10 @@ After execution, re-run Workflow B (Validate Split) to confirm all quality check
 
 **CRITICAL — Run this before every eval execution.** Missing ground truth causes the evaluator to return `{"code":400,"message":"Missing ground truth"}` and score 0 for the question. This silently corrupts aggregate metrics — a 50% GT fill rate makes a 0.90-quality agent look like 0.45.
 
+<!-- agent-ground-truth-check -->
+Dynamic rows (`gt_mode: dynamic`) keep a rubric-style `ground_truth_output` as their fallback, so this check passes on the source table. Their real answers are rendered into `<EVAL_TABLE>_RESOLVED` by `agent-ground-truth-check`, which also validates the dynamic keys. Run this query against the resolved views when they exist.
+<!-- /agent-ground-truth-check -->
+
 ### Step 1: Check Completeness
 
 ```sql

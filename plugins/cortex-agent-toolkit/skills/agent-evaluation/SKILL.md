@@ -17,6 +17,8 @@ Inherits the session mode declared at the toolkit router (see root `SKILL.md`). 
   - `EVAL-METRIC-SELECT`: auto-select the full metric set; log `[AUTO-RESOLVED: EVAL-METRIC-SELECT → full set]`.
   - `EVAL-GROUND-TRUTH-VALIDATE`: skip invalid/NULL rows; log count.
   - `EVAL-ROLLBACK-CLONE`: execute clone before replacing eval table; no prompt.
+  - `GT-CHECK-PRE-ASK` (Phase 4.0): use triage's `recommended_mode`; log `[AUTO-RESOLVED: GT-CHECK-PRE-ASK → <mode>]`. `GT-CHECK-ROW-FAIL`: resolve with `--auto-exclude`; failing rows sit out the run and go into the final report (AUTONOMOUS builds; it doesn't stop to repair ground truth, including ground truth it generated itself).
+  - `GT-CHECK-POST-ASK` (Phase 5.0): always run post; log `[AUTO-RESOLVED: GT-CHECK-POST-ASK → check]`. `GT-CHECK-REPAIR`: re-run post with `--auto-exclude`, continue, list excluded rows in the final report.
 
 See `../../references/gate-inventory.md` for full classifications.
 
@@ -410,6 +412,28 @@ INSERT INTO ... VALUES (
 '{"ground_truth_invocations": [{"tool_name": "my_search", "tool_sequence": 1, "tool_output": {"search results": ["relevant context 1", "relevant context 2"]}}], "ground_truth_output": "Answer based on search."}'
 ```
 
+<!-- agent-ground-truth-check -->
+**Time-relative questions ("this year", "YTD", "last month", "today"): use dynamic ground truth.**
+A literal answer to "What is revenue for the current year?" is right the day it's written and wrong
+once data lands. Store how to compute the answer instead; Phase 4.0 renders it before every run:
+
+```sql
+INSERT INTO <DATABASE>.<SCHEMA>.<AGENT_NAME>_EVAL (TEST_CATEGORY, INPUT_QUERY, GROUND_TRUTH, SPLIT)
+SELECT 'revenue', 'What is revenue for the current fiscal year?', PARSE_JSON($${
+  "gt_mode": "dynamic",
+  "gt_sql": "SELECT d.FISCAL_YEAR, SUM(o.AMOUNT) AS REVENUE FROM <DB>.<SCHEMA>.ORDERS_FACT o JOIN <DB>.<SCHEMA>.DIM_DATE d ON o.ORDER_DATE = d.CALENDAR_DATE WHERE d.FISCAL_YEAR = YEAR(DATEADD(month, 3, CURRENT_DATE())) GROUP BY 1",
+  "gt_template": "Revenue for fiscal year FY{FISCAL_YEAR} to date is {REVENUE|money:0} (within ±0.5%).",
+  "gt_template_empty": "No revenue has been recorded yet for the current fiscal year.",
+  "ground_truth_output": "A single revenue total for the current fiscal year to date, naming the fiscal year.",
+  "ground_truth_invocations": [{"tool_name": "orders_analyst"}]
+}$$), 'VALIDATION';
+```
+
+`ground_truth_output` stays as a rubric fallback. Add `gt_sql` to static analyst rows too: it enables
+the coverage and data checks. Schema, template formats and rules:
+`../agent-ground-truth-check/references/gt-schema.md`.
+<!-- /agent-ground-truth-check -->
+
 ### Ground Truth Guidelines
 
 | Rule | Detail |
@@ -474,6 +498,12 @@ rubrics score `0.0` because the judge cannot match data tables against structura
 
 **Trigger**: Run when the user types "validate ground truth" or "check GT against data", or proactively offer it before Phase 4. Non-blocking — eval can proceed without it.
 
+<!-- agent-ground-truth-check -->
+> **Automated form:** Phase 4.0 Full mode (`agent-ground-truth-check`) runs every row's ground-truth SQL and
+> reports answers whose numbers don't appear in today's data (`GT_VALUE_MISMATCH`) without showing
+> data rows. Use this interactive review when a person should look at the values side by side.
+<!-- /agent-ground-truth-check -->
+
 > ⚠️ **Why this matters**: GT text is often written as assumptions about data, not derived from running the actual SQL. In the SIEBIS commerce run, 7/20 GT outputs were factually wrong (wrong ranking, wrong country, wrong direction of comparison). The agent scored 0% on those questions even when its answers were correct. Correcting the GT brought the score to 100% with zero agent instruction changes.
 
 **Step 1** — Identify rows with executable SQL:
@@ -524,6 +554,30 @@ GT Validation: 17/20 validated, 3 flagged as unvalidated
 ---
 
 ## Phase 4: Register Dataset & Run Evaluation
+
+<!-- agent-ground-truth-check -->
+### 4.0 Ground-Truth Check: pre (MANDATORY)
+
+Before any dataset is created or run, follow `../agent-ground-truth-check/SKILL.md` "The branch". Run the
+commands from the `../agent-ground-truth-check` directory (`uv sync` once):
+
+1. **Triage** (read-only): `uv run python scripts/gt_check.py triage --connection <CONNECTION> --eval-table <DATABASE>.<SCHEMA>.<EVAL_TABLE>`
+2. **Ask** (`GT-CHECK-PRE-ASK`): present triage's `ask.context`, then "Check the ground truth before this eval run?" with Full / Standard / Skip, marking `ask.recommended`.
+3. **Resolve** with the chosen mode:
+   ```bash
+   uv run python scripts/gt_check.py pre --connection <CONNECTION> \
+     --eval-table <DATABASE>.<SCHEMA>.<EVAL_TABLE> --agent <DATABASE>.<SCHEMA>.<AGENT_NAME> \
+     --mode <full|standard|skip> --report-file /tmp/gt_check_report.json
+   ```
+   The YAML is written in 4.2. Once it exists, check it before 4.3 with
+   `pre --dry-run --mode skip --config /tmp/eval_config.yaml` (same arguments): this catches v1 or unpinned
+   metric versions, an uppercase `source_metadata.type`, and judge models missing from the allowlist.
+4. **Gate:** `BLOCKED` stops here (`GT-CHECK-BLOCKER`). `ROW_FAILURES` (`GT-CHECK-ROW-FAIL`): INTERACTIVE, fix the rows or re-run with `--exclude <failing_test_ids>`; AUTONOMOUS, re-run with `--auto-exclude` and carry `exclusions.auto` into the run record and final report. Otherwise continue.
+
+Every later step reads **`<EVAL_TABLE>_RESOLVED`**, never the source table: a dataset copies its
+table when it is created, so dynamic answers must be rendered first. Record `resolve.epoch` and any
+excluded IDs with the run (`references/completion-contract.md`).
+<!-- /agent-ground-truth-check -->
 
 ### 4.1 Set Database Context
 
@@ -577,7 +631,7 @@ Fill in `<DATABASE>`, `<SCHEMA>`, `<AGENT_NAME>`, `<EVAL_TABLE>`, and the select
 > ```sql
 > CALL SYSTEM$CREATE_EVALUATION_DATASET(
 >     'Cortex Agent',
->     '<DATABASE>.<SCHEMA>.<EVAL_TABLE>',
+>     '<DATABASE>.<SCHEMA>.<EVAL_TABLE>_RESOLVED',   -- built by Phase 4.0 (agent-ground-truth-check); never the source table
 >     '<DATABASE>.<SCHEMA>.<AGENT_NAME>_EVAL_DS_<YYYYMMDD_HHMMSS>',
 >     OBJECT_CONSTRUCT(
 >         'query_text', 'INPUT_QUERY',
@@ -668,7 +722,7 @@ If you prefer to invoke the evaluation directly with native metrics (bypassing t
 -- Direct native metrics invocation (Jun 11+)
 CALL SYSTEM$EVAL_AGENT(
     agent => '<DATABASE>.<SCHEMA>.<AGENT_NAME>',
-    dataset_table => '<DATABASE>.<SCHEMA>.<EVAL_TABLE>',
+    dataset_table => '<DATABASE>.<SCHEMA>.<EVAL_TABLE>_RESOLVED',   -- Phase 4.0 output
     metrics => ['answer_correctness', 'tool_selection_accuracy', 'tool_execution_accuracy', 'logical_consistency']
 );
 ```
@@ -730,6 +784,46 @@ open "https://app.snowflake.com/<org>/<account>/#/agents/database/<DATABASE>/sch
 
 After the evaluation completes, analyze the results to identify specific weaknesses.
 
+<!-- agent-ground-truth-check -->
+### 5.0 Ground-Truth Check: post (MANDATORY before analysis)
+
+Before analyzing any failures, run post from `../agent-ground-truth-check`:
+
+**Gate: `GT-CHECK-POST-ASK`** — INTERACTIVE: "N rows failed. Check their ground truth before analyzing why?" (Check recommended / Skip). Get N and the exact question from `post --summary` (same arguments; runs no SQL, writes nothing). Skipped when nothing failed. AUTONOMOUS: always run post; log `[AUTO-RESOLVED: GT-CHECK-POST-ASK → check]`.
+
+```bash
+uv run python scripts/gt_check.py post --connection <CONNECTION> \
+  --eval-table <DATABASE>.<SCHEMA>.<EVAL_TABLE> --agent <DATABASE>.<SCHEMA>.<AGENT_NAME> \
+  --run-name <RUN_NAME> [--run-name <RUN_NAME_2> ...] [--auto-exclude] --report-file /tmp/gt_check_post.json
+```
+
+Supply all run names to distinguish consistent failures from intermittent ones.
+
+**Act on `decision`:**
+
+| decision | Meaning | Action |
+|---|---|---|
+| `CLEAN` | No ground-truth problems in failing rows | Proceed to 5.1 |
+| `GT_ISSUES` | At least one failing row has wrong ground truth | Gate `GT-CHECK-REPAIR`: repair through `GT-INDEPENDENT-EVIDENCE` then `GT-FINAL-APPROVAL`, then re-score; or exclude with pre's `--exclude`. AUTONOMOUS: re-run with `--auto-exclude`, continue, list rows in final report. |
+| `BLOCKED` | Resolved table, run, or agent missing | Gate `GT-CHECK-BLOCKER`: stop and fix the referenced resource. |
+
+**Row classes** (from `report.classes`):
+
+| Class | Meaning | Action |
+|---|---|---|
+| `AGENT_WRONG` | Ground truth matches data; agent doesn't | Goes to 5.2–5.4 |
+| `GT_WRONG` | Ground truth disagrees with data; agent matches it | Fix ground truth; not an agent failure |
+| `GT_AND_AGENT_WRONG` | Both disagree with data | Fix ground truth, re-score, then analyze |
+| `JUDGE_FALSE_NEGATIVE` | Agent and ground truth agree with data; judge scored low | Format or wording issue; not an agent fix |
+| `UNVERIFIED` | No ground-truth SQL or ambiguous | Expert review; cannot drive agent changes |
+| `DRIFTED` | Data changed since the run | Exclude; re-run when stable |
+| `UNSCORED` | Run error, missing ground truth, no score | Fix the run and re-score |
+
+**Rule:** 5.2–5.4 use only `agent_wrong_test_ids`. `semantic_view` route rows go to Phase 6.1 (SV fix path), not instruction changes.
+
+Results are also recorded in `<EVAL_TABLE>_GT_ISSUES` with `SOURCE = 'post'` and `RUN_NAME`.
+<!-- /agent-ground-truth-check -->
+
 ### 5.1 Check Run Status
 
 Navigate to Snowsight Evaluations tab or check the run status. Runs show:
@@ -779,6 +873,10 @@ Review each metric and categorize questions:
 
 ### 5.3 Root Cause Analysis by Metric
 
+<!-- agent-ground-truth-check -->
+**Step 0 — Scope:** Analyze only `AGENT_WRONG` rows from 5.0's `agent_wrong_test_ids`. `GT_WRONG`, `JUDGE_FALSE_NEGATIVE`, and `UNVERIFIED` rows never drive agent changes.
+<!-- /agent-ground-truth-check -->
+
 **Load** `references/root-cause-analysis.md` for per-metric diagnosis (correctness, tool_selection_accuracy, tool_execution_accuracy, logical_consistency) with investigation steps and fixes.
 
 ### 5.4 Generate Improvement Report
@@ -790,9 +888,11 @@ Before the detailed scores, synthesize what the numbers mean in plain language:
 ```
 ## What happened (plain language)
 
-Your agent answered {CORRECT}/{TOTAL} questions correctly.
+Your agent answered {CORRECT}/{TOTAL} questions correctly (raw score: {RAW}%, adjusted: {ADJUSTED}%).
 
-Failures by root cause:
+Ground-truth issues (Phase 5.0): {GT_WRONG} GT_WRONG, {GT_AND_AGENT_WRONG} GT_AND_AGENT_WRONG (see repair list below); {AGENT_WRONG} confirmed agent failures.
+
+Agent failures by root cause:
   • {N} routing errors — agent called the wrong tool
     → Fix: update tool routing instructions or tool descriptions
   • {N} content/data errors — agent called the right tool but got wrong results
@@ -801,7 +901,7 @@ Failures by root cause:
     → Fix: add formatting examples to response instructions
   • {N} guardrails/refusals — agent declined to answer (expected or unexpected)
 
-Recommended first fix: [the category with the most failures]
+Recommended first fix: [the category with the most agent failures]
 ```
 
 ```
@@ -811,7 +911,24 @@ Run: <RUN_NAME>
 Agent: <DATABASE>.<SCHEMA>.<AGENT_NAME>
 Questions: <N>
 
-### Metric Averages
+### Scores
+| Run | Raw score | Adjusted score |
+|---|---|---|
+| <RUN_NAME> | <RAW>% | <ADJUSTED>% (excl. GT_WRONG / UNSCORED / DRIFTED) |
+
+### Ground-Truth Check (Phase 5.0)
+| Class | Count |
+|---|---|
+| `AGENT_WRONG` | N |
+| `GT_WRONG` | N |
+| `GT_AND_AGENT_WRONG` | N |
+| `JUDGE_FALSE_NEGATIVE` | N |
+| `UNVERIFIED` | N |
+| `UNSCORED` | N |
+
+**Ground-truth repair list:** `<test_ids>` — fix ground truth before the next run. These are not agent failures.
+
+### Metric Averages (AGENT_WRONG rows)
 | Metric | Score | Status |
 |--------|-------|--------|
 | Correctness | 72% | ⚠️ Medium |
@@ -875,6 +992,14 @@ CREATE OR REPLACE AGENT <DATABASE>.<SCHEMA>.<AGENT_NAME>
 
 Use the same dataset with a new run name to measure improvement.
 
+<!-- agent-ground-truth-check -->
+First re-run Phase 4.0 with `pre --mode skip --if-stale` (`agent-ground-truth-check`). If
+`resolve.status` is `FRESH`, reuse the same dataset, so both runs are judged against the same
+answers. If `resolve.epoch_changed` is true (`GT-CHECK-EPOCH-CHANGE`), a dynamic answer or the eval
+table moved: create a new dataset from `<EVAL_TABLE>_RESOLVED` and re-run the baseline config on it
+too, then compare the two runs on that dataset.
+<!-- /agent-ground-truth-check -->
+
 Generate a new config (`/tmp/eval_config_v2.yaml`) using the same template as Phase 4.2
 but with an updated `run_params.description` and a new run name:
 
@@ -924,13 +1049,21 @@ Improvements attributed to:
 - **Phase 1** — Agent identified, tools analyzed
 - **Phase 2** — Metrics selected
 - **Phase 3** — Dataset reviewed and approved
+- **Phase 4.0** — Ground-truth check decision (`GT-CHECK-PRE-ASK`, then any `GT-CHECK-ROW-FAIL`)
 - **Phase 4** — Evaluation run started
+<!-- agent-ground-truth-check -->
+- **Phase 5.0** — Post ground-truth check decision (`GT-CHECK-POST-ASK`, then `GT-CHECK-REPAIR` if `GT_ISSUES`)
+<!-- /agent-ground-truth-check -->
 - **Phase 5** — Results analyzed, improvement report generated
 - **Phase 6** — Fixes applied, re-evaluation run, comparison presented
 
 ## Artifacts Produced
 
 - Evaluation dataset table: `<DATABASE>.<SCHEMA>.<AGENT_NAME>_EVAL`
+- Resolved dataset table: `<DATABASE>.<SCHEMA>.<AGENT_NAME>_EVAL_RESOLVED` (transient, rebuilt by Phase 4.0) and the pre ground-truth check report JSON
+<!-- agent-ground-truth-check -->
+- Post ground-truth check: `/tmp/gt_check_post.json`; decision and class counts; ground-truth repair list in `<EVAL_TABLE>_GT_ISSUES` (rows with `SOURCE = 'post'`)
+<!-- /agent-ground-truth-check -->
 - Registered dataset: `<AGENT_NAME>_EVAL_DS_<YYYYMMDD_HHMMSS>`
 - Evaluation runs viewable in Snowsight Evaluations UI
 - Improvement report with specific fix recommendations

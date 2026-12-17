@@ -103,6 +103,12 @@ SV Pre-flight (post-fix):
   ✓ 14/14 previously-passing questions still return data
 ```
 
+<!-- agent-ground-truth-check -->
+Then run `agent-ground-truth-check` triage with `--sv-changed` (it recommends Full) and
+`pre --mode full`. Rows that were `NOT_ANSWERABLE` should now pass coverage, and the data check
+flags stored answers that no longer match the fixed view (`GT_VALUE_MISMATCH`), which feeds Step 2.
+<!-- /agent-ground-truth-check -->
+
 **Step 2: Flag stale ground truth**
 For each question that was previously failing, compare the new SV output to the stored
 `ground_truth_output` in the eval table:

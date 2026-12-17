@@ -50,14 +50,15 @@ SELECT
 
 ## DEV/TEST Split Views
 
-After populating and splitting (45% DEV / 55% TEST):
+After populating and splitting (45% DEV / 55% TEST), build the resolved table with
+`agent-ground-truth-check` (`pre`), then point the views at it so dynamic ground truth is current:
 
 ```sql
 CREATE OR REPLACE VIEW {DATABASE}.{SCHEMA}.{AGENT}_EVAL_DEV AS
-SELECT * FROM {DATABASE}.{SCHEMA}.{AGENT}_EVAL WHERE SPLIT = 'TRAIN';
+SELECT * FROM {DATABASE}.{SCHEMA}.{AGENT}_EVAL_RESOLVED WHERE SPLIT = 'TRAIN';
 
 CREATE OR REPLACE VIEW {DATABASE}.{SCHEMA}.{AGENT}_EVAL_TEST AS
-SELECT * FROM {DATABASE}.{SCHEMA}.{AGENT}_EVAL WHERE SPLIT = 'VALIDATION';
+SELECT * FROM {DATABASE}.{SCHEMA}.{AGENT}_EVAL_RESOLVED WHERE SPLIT = 'VALIDATION';
 ```
 
 Split values are configurable. Defaults: `TRAIN` (DEV) / `VALIDATION` (TEST).

@@ -30,6 +30,32 @@ Store `<run_id>` in session context for the duration of this iteration.
 
 ## Step 2: Pre-flight Validation and DEV Eval
 
+<!-- agent-ground-truth-check -->
+### Pre-flight: Ground-Truth Check, pre (agent-ground-truth-check)
+
+**MANDATORY before firing any eval runs.** The initial ground-truth check ran before this loop (setup,
+`gt_check_mode` in `metadata.yaml`). Each iteration only refreshes, from `../../agent-ground-truth-check`:
+
+```bash
+uv run python scripts/gt_check.py pre --connection <CONNECTION> \
+  --eval-table <DATABASE>.<SCHEMA>.<EVAL_TABLE> --agent <DATABASE>.<SCHEMA>.<AGENT_NAME> \
+  --mode skip --if-stale --views <DATABASE>.<SCHEMA>.AGENT_EVAL_DEV,<DATABASE>.<SCHEMA>.AGENT_EVAL_TEST
+# AUTONOMOUS: add --auto-exclude
+```
+
+Exclusions from the initial check carry forward.
+
+- `BLOCKED`: stop (`GT-CHECK-BLOCKER`). `ROW_FAILURES` (only a dynamic row that stopped resolving can
+  cause it in skip mode): INTERACTIVE stops (`GT-CHECK-ROW-FAIL`); AUTONOMOUS uses `--auto-exclude`.
+- `resolve.status: FRESH`: answers unchanged, so this iteration is comparable with the last one.
+- `resolve.epoch_changed: true` (`GT-CHECK-EPOCH-CHANGE`): a dynamic answer, the eval table or the
+  exclusion set moved. Previous scores were judged against other answers. Run a fresh DEV baseline (as
+  in RESUME_AFTER_SV_CHANGE Step 4) before accepting or rejecting this iteration, and log both epochs.
+- If `resolve.source_changed` is true (rows edited or promoted mid-loop), skip mode didn't validate
+  them: re-ask `GT-CHECK-PRE-ASK` (AUTONOMOUS: `pre --mode standard --auto-exclude`) before
+  continuing.
+<!-- /agent-ground-truth-check -->
+
 ### Pre-flight: Ground Truth Completeness
 
 **MANDATORY before firing any eval runs.** Run the GT completeness check from `references/eval-data.md` Workflow E against the DEV view:
@@ -129,12 +155,43 @@ WHERE METRIC_NAME IS NOT NULL
 GROUP BY METRIC_NAME;
 ```
 
+<!-- agent-ground-truth-check -->
+### Step 3 (post): Ground-Truth Check, post
+
+Before analyzing any failure, run `post` over all DEV runs of this iteration
+(`../../agent-ground-truth-check`). Pass every run so post can distinguish consistent from
+intermittent failures:
+
+```bash
+uv run python scripts/gt_check.py post --connection <CONNECTION> \
+  --eval-table <DATABASE>.<SCHEMA>.<EVAL_TABLE> --agent <DATABASE>.<SCHEMA>.<AGENT_NAME> \
+  --run-name <ITER_NAME>_dev_r1 --run-name <ITER_NAME>_dev_r2 \
+  [... through --run-name <ITER_NAME>_dev_r<RUNS_PER_SPLIT>] \
+  [--auto-exclude] --report-file post_<ITER_NAME>_dev.json
+```
+
+Gate `GT-CHECK-POST-ASK`: INTERACTIVE asks once at the start of the first iteration and
+reuses the answer for subsequent iterations. AUTONOMOUS: always run post.
+
+- `decision: CLEAN` — no failing row's ground truth is wrong; proceed (Steps 3a–4 still use only
+  `agent_wrong_test_ids`).
+- `decision: GT_ISSUES` (`GT-CHECK-REPAIR`): INTERACTIVE repairs through
+  `GT-INDEPENDENT-EVIDENCE` then `GT-FINAL-APPROVAL` (or `--exclude`) before analyzing.
+  AUTONOMOUS: `--auto-exclude`, continue, list excluded rows in the final report.
+  `--auto-exclude` changes the dataset epoch (`GT-CHECK-EPOCH-CHANGE`); take a fresh DEV
+  baseline before the next accept/reject comparison (see the epoch-change baseline in Step 2).
+- `decision: BLOCKED` (`GT-CHECK-BLOCKER`): stop.
+
+Steps 3a, 3b, 3c, and 4.1 operate only on `agent_wrong_test_ids` from the post report.
+`GT_WRONG` rows go to the final report's repair list, not into failure analysis.
+<!-- /agent-ground-truth-check -->
+
 ### Step 3a: Correctness Comparison View
 
 For the first DEV run (`<ITER_NAME>_dev_r1`), run the Correctness Comparison View from `references/eval-setup.md` to categorize each question. This separates real failures from format noise:
 
 - **`BOTH_AGREE_WRONG` + `LENIENT_BUILTIN`** → Real failures. These drive instruction changes in Step 4-5.
-- **`FALSE_NEGATIVE`** → Agent was actually correct. Do NOT try to fix these — instead consider updating the ground truth to be less prescriptive.
+- **`FALSE_NEGATIVE`** → Agent was actually correct. Do NOT try to fix these — instead consider updating the ground truth to be less prescriptive. Post's `JUDGE_FALSE_NEGATIVE` class covers the same case from the data side (agent and ground truth agree with the data, judge scored low); 3a's judge comparison stays as a second signal.
 - **`BOTH_AGREE_CORRECT`** → No action needed.
 
 Use the `verdict_reason` explanation from `factual_correctness_verdict` to understand exactly what was wrong or missing. This explanation is more actionable than the raw `answer_correctness` score for guiding instruction edits.
@@ -145,7 +202,7 @@ For per-question failure analysis, query individual question scores across all `
 
 Distinguish failure confidence:
 - **High-confidence failures**: `factual_correctness_verdict = 0` in all `<RUNS_PER_SPLIT>` runs — these drive instruction changes.
-- **Noise candidates**: Failed in only 1 of `<RUNS_PER_SPLIT>` runs — generally should not drive changes unless a clear pattern emerges across multiple questions.
+- **Noise candidates**: Failed in only 1 of `<RUNS_PER_SPLIT>` runs — generally should not drive changes unless a clear pattern emerges across multiple questions. Post's `consistency` field (`consistent` / `intermittent`, with `failed_runs` / `runs`) maps directly to this high-confidence vs. noise distinction.
 - **False negatives**: `factual_correctness_verdict = 1` but `answer_correctness < 1.0` — the agent was correct. Flag these for ground truth review but do NOT fix the agent.
 
 **CRITICAL: Only analyze DEV failures. Do NOT examine TEST results at this stage.**
@@ -189,6 +246,16 @@ If results exist, present them as context: the flag config may handle these ques
 ### Step 4.1: Classification Tree
 
 Classify each high-confidence failure using this ordered decision tree. Evaluate conditions top-to-bottom; the first match is the classification.
+
+<!-- agent-ground-truth-check -->
+0. **Ground-truth filter:** Only rows in `agent_wrong_test_ids` from the Step 3 post report
+   enter this tree.
+   - `GT_WRONG` → ground-truth repair, not an instruction fix.
+   - `JUDGE_FALSE_NEGATIVE` → judge or format issue, not an agent fix.
+   - Route `semantic_view` rows to Step 4.2 (SV escape valve) before instruction changes.
+   - `UNVERIFIED`, `DRIFTED`, `UNSCORED` → cannot drive instruction changes; expert review or
+     rerun.
+<!-- /agent-ground-truth-check -->
 
 1. **Routing Check:**
    
@@ -343,6 +410,12 @@ FROM <DATABASE>.<SCHEMA>.AGENT_EVAL_TEST;
 ```
 If `MISSING_GT > 0`: **HARD STOP** — same as Step 2 pre-flight.
 
+<!-- agent-ground-truth-check -->
+Re-run the Step 2 `agent-ground-truth-check` `pre` (`--mode skip --if-stale`) before the TEST runs. If
+the epoch changed since the DEV runs, re-run DEV on the new epoch first: an accept/reject decision
+needs DEV and TEST judged against the same answers.
+<!-- /agent-ground-truth-check -->
+
 ### Fire TEST Eval Runs
 
 Fire all `<RUNS_PER_SPLIT>` TEST runs simultaneously — each uses its own slot config:
@@ -357,6 +430,25 @@ CALL EXECUTE_AI_EVALUATION(
 ```
 
 Poll all runs in parallel using the parallel polling pattern from `references/eval-polling.md` until every slot reports completion.
+
+<!-- agent-ground-truth-check -->
+Once all TEST runs complete, run `post` once over the baseline's TEST runs and this
+iteration's, so both sides of the accept/reject comparison leave out the same rows
+(`../../agent-ground-truth-check`):
+
+```bash
+uv run python scripts/gt_check.py post --connection <CONNECTION> \
+  --eval-table <DATABASE>.<SCHEMA>.<EVAL_TABLE> --agent <DATABASE>.<SCHEMA>.<AGENT_NAME> \
+  --run-name <BASELINE_ITER>_test_r1 [...] --run-name <ITER_NAME>_test_r1 \
+  [... through <ITER_NAME>_test_r<RUNS_PER_SPLIT>] --report-file post_<ITER_NAME>_test.json
+```
+
+Use `scores.<run>.adjusted` (without rows whose ground truth is wrong or whose data drifted;
+unscored records count in neither) for the accept/reject comparison in `references/review.md`.
+Report both `raw` and `adjusted` scores.
+TEST post findings are for scoring only — do not use them to drive instruction changes
+(the "only analyze DEV failures" rule stands).
+<!-- /agent-ground-truth-check -->
 
 Handle dataset version lock errors per-slot per `references/eval-setup.md` lock troubleshooting.
 

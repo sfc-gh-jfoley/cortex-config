@@ -33,6 +33,7 @@ lifecycle pipeline (eval → flags → optimize → GEPA).
 |---|---|
 | create/build agent, agent DDL | agent-ddl |
 | evaluate, baseline, accuracy | agent-evaluation |
+| check ground truth, eval preflight, stale or time-relative ground truth, why did my eval fail, is the ground truth wrong | agent-ground-truth-check |
 | flags, model sweep, A/B test | agent-model-tester |
 | tune instructions, prompt optimization | agent-instruction-optimizer |
 | optimize, improve, iterate | agent-optimizer |

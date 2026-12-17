@@ -449,12 +449,17 @@ WHERE TEST_ID IN (
 ```
 
 Create views:
+<!-- agent-ground-truth-check -->
+First run the ground-truth check's pre branch once for this test (`../agent-ground-truth-check/SKILL.md`):
+triage, ask `GT-CHECK-PRE-ASK`, then `pre --mode <chosen mode>` against the baseline agent.
+That builds `<AGENT_NAME>_EVAL_RESOLVED`, which the views read:
+<!-- /agent-ground-truth-check -->
 ```sql
 CREATE OR REPLACE VIEW <DATABASE>.<SCHEMA>.<AGENT_NAME>_EVAL_DEV AS
-SELECT * FROM <DATABASE>.<SCHEMA>.<AGENT_NAME>_EVAL WHERE SPLIT = 'TRAIN';
+SELECT * FROM <DATABASE>.<SCHEMA>.<AGENT_NAME>_EVAL_RESOLVED WHERE SPLIT = 'TRAIN';
 
 CREATE OR REPLACE VIEW <DATABASE>.<SCHEMA>.<AGENT_NAME>_EVAL_TEST AS
-SELECT * FROM <DATABASE>.<SCHEMA>.<AGENT_NAME>_EVAL WHERE SPLIT = 'VALIDATION';
+SELECT * FROM <DATABASE>.<SCHEMA>.<AGENT_NAME>_EVAL_RESOLVED WHERE SPLIT = 'VALIDATION';
 ```
 
 ### Step 3.3: Validate Ground Truth Completeness
@@ -485,6 +490,14 @@ ORDER BY SPLIT;
 ## Phase 4: Verify Ground Truth
 
 This phase confirms that eval questions are actually answerable by the agent's semantic views.
+
+<!-- agent-ground-truth-check -->
+The pre run in Step 3.2 already compiled each row's ground-truth SQL and checked semantic-view
+coverage for rows that have SQL; its report lists `NOT_ANSWERABLE` and `GT_SQL_DOES_NOT_COMPILE`
+rows. The Analyst queries below cover rows without SQL. Just before Phase 6, re-run
+`pre --mode skip --if-stale --views <AGENT_NAME>_EVAL_DEV,<AGENT_NAME>_EVAL_TEST` so every
+variant is scored against the same current answers.
+<!-- /agent-ground-truth-check -->
 
 Load `references/gt-verification.md` for the full methodology.
 
@@ -697,7 +710,26 @@ Bold the **winner per metric** (highest TEST mean).
 
 ### Step 7.3: Per-Question Divergence Analysis
 
-Find questions where variants diverge significantly on TEST correctness:
+<!-- agent-ground-truth-check -->
+Before divergence analysis, run `post` once over every variant's runs
+(`../agent-ground-truth-check`). Each variant is its own agent, so name it with `AGENT=RUN`;
+one call checks all variants against one row set:
+
+```bash
+uv run python scripts/gt_check.py post --connection <CONNECTION> \
+  --eval-table <DATABASE>.<SCHEMA>.<EVAL_TABLE> --agent <DATABASE>.<SCHEMA>.<AGENT_NAME> \
+  --run-name <AGENT_NAME>_MODEL_A=<RUN_PREFIX>_model_a_test_r1 \
+  [... one --run-name per variant and run] --report-file /tmp/gt_check_post.json
+```
+
+Use `scores.adjusted` (per run label) for every comparison, including the Step 7.4 accuracy
+comparison: the same rows sit out for every variant. A row whose `consistency` is
+`consistent` failed for every variant: check its class before counting it against any model.
+`GT_WRONG` rows fail equally for all variants and must not shape the winner recommendation.
+<!-- /agent-ground-truth-check -->
+
+Find questions where variants diverge significantly on TEST correctness (using adjusted-score
+row set):
 
 ```sql
 -- For each run, get per-question scores across variants

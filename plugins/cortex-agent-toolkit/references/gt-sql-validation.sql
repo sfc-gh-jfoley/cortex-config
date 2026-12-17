@@ -1,6 +1,10 @@
 -- =============================================================================
 -- GT SQL Validation — lightweight pre-eval gate
 -- Run before EXECUTE_AI_EVALUATION or SYSTEM$EXECUTE_AI_OBSERVABILITY_RUN
+--
+-- Automated by skills/agent-ground-truth-check: `gt_check.py pre --dry-run --mode full` compiles every
+-- ground-truth SQL, checks semantic-view coverage, runs it, and compares the stored answer with
+-- the data, without returning data rows. Keep this script for one-off manual checks.
 -- =============================================================================
 --
 -- PURPOSE: Verify that every ground truth SQL in your eval dataset:

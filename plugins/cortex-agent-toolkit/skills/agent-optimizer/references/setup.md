@@ -121,14 +121,22 @@ Note: Bundled skill creates OBJECT-type GROUND_TRUTH columns; this skill uses OB
 
 For split assignment (~45% DEV, ~55% TEST, stratified by category), load `references/eval-data.md` and run its Create Split workflow.
 
+<!-- agent-ground-truth-check -->
+Run the ground-truth check's pre branch once for this optimization (`../../agent-ground-truth-check/SKILL.md`):
+triage, ask `GT-CHECK-PRE-ASK`, then `pre --mode <chosen mode>` to build
+`<EVAL_TABLE>_RESOLVED`. Record the chosen mode as `gt_check_mode` in `metadata.yaml` (Step 6).
+Every iteration re-resolves with `--mode skip --if-stale` (optimize.md Step 2). The split views read
+the resolved table, so dynamic answers are current when each run imports its dataset:
+<!-- /agent-ground-truth-check -->
+
 Create views for each split:
 ```sql
 -- Rollback gate: Ask the user: "Want me to create a rollback clone first so we can undo this?" then execute on confirmation.
 CREATE OR REPLACE VIEW <DATABASE>.<SCHEMA>.AGENT_EVAL_DEV AS
-SELECT * FROM <EVAL_TABLE> WHERE SPLIT = '<DEV_SPLIT_VALUE>';
+SELECT * FROM <EVAL_TABLE>_RESOLVED WHERE SPLIT = '<DEV_SPLIT_VALUE>';
 
 CREATE OR REPLACE VIEW <DATABASE>.<SCHEMA>.AGENT_EVAL_TEST AS
-SELECT * FROM <EVAL_TABLE> WHERE SPLIT = '<TEST_SPLIT_VALUE>';
+SELECT * FROM <EVAL_TABLE>_RESOLVED WHERE SPLIT = '<TEST_SPLIT_VALUE>';
 ```
 
 ### Ground Truth Completeness Gate
@@ -171,6 +179,8 @@ stage_path: <STAGE_PATH>
 dev_dataset_name: <DEV_DATASET_NAME>
 test_dataset_name: <TEST_DATASET_NAME>
 eval_table: <EVAL_TABLE>
+resolved_table: <EVAL_TABLE>_RESOLVED
+gt_check_mode: <GT_CHECK_MODE>
 dev_split_value: <DEV_SPLIT_VALUE>
 test_split_value: <TEST_SPLIT_VALUE>
 execution_mode: <EXECUTION_MODE>

@@ -96,6 +96,14 @@ WHERE NOT has_gt;
 
 If ground truth validation fails, **HARD STOP** — list affected rows and require fixes.
 
+<!-- agent-ground-truth-check -->
+Then run the ground-truth check's pre branch (`../../agent-ground-truth-check/SKILL.md`): triage, ask
+`GT-CHECK-PRE-ASK` once for the sweep, and `pre --mode <chosen> --views <EVAL_VIEW list>`.
+`<EVAL_VIEW>` (DEV and TEST) must select from `<EVAL_TABLE>_RESOLVED`, never the source table, so
+every variant is scored against the same current answers. Fire all variants within one epoch: if a
+re-resolve reports `epoch_changed`, re-run every variant rather than mixing epochs.
+<!-- /agent-ground-truth-check -->
+
 ### Step 4: Generate YAML Configs + Upload to Stage
 
 Create a stage for configs:
@@ -262,6 +270,22 @@ GROUP BY METRIC_NAME;
 ```
 
 **Per-question divergence analysis:**
+
+<!-- agent-ground-truth-check -->
+Before attributing any failure to a flag, run `post` once over every variant's sweep runs
+(`../../agent-ground-truth-check`). Each variant is its own agent, so name it with `AGENT=RUN`:
+
+```bash
+uv run python scripts/gt_check.py post --connection <CONNECTION> \
+  --eval-table <DATABASE>.<SCHEMA>.<EVAL_TABLE> --agent <DATABASE>.<SCHEMA>.<AGENT_NAME> \
+  --run-name <AGENT_NAME>_{SUFFIX}=<RUN_PREFIX>_{variant}_{split}_r1 \
+  [... one --run-name per variant and run] --report-file /tmp/gt_check_post.json
+```
+
+Compare `scores.adjusted` (per run label) across variants: the same rows sit out for every
+variant. A row post marks `GT_WRONG` fails equally for every variant and must not shape the
+comparison.
+<!-- /agent-ground-truth-check -->
 
 Find questions where variants diverge significantly on TEST correctness.
 For each variant, get per-question scores from `GET_AI_EVALUATION_DATA` (column `INPUT` for question text,

@@ -53,6 +53,7 @@ Tell me where you are in your agent journey, or pick from the options below:
 10. I need to version, alias, or roll back my agent    → skills/agent-ddl/reference/agent-versioning.md
 11. I need search over documents or unstructured data  → agent-analytical-search
 12. I want to load test my agent (users, warehouses)  → agent-load-tester
+13. Check or validate eval ground truth (pre / post)   → agent-ground-truth-check
 
 Or just describe what you need — I'll figure out where to route you.
 ```
@@ -132,6 +133,7 @@ Based on findings, recommend next action:
 | "flags reference", "what flags exist", "experimental flags" | **agent-flags-reference** | `skills/agent-flags-reference/SKILL.md` |
 | "analytical search", "document collection", "semantic search", "search documents", "find information in documents" | **agent-analytical-search** | `skills/agent-analytical-search/SKILL.md` |
 | "load test", "concurrency", "how many users", "warehouse sizing for agent", "interactive warehouse", "think time vs sql", "429", "latency under load" | **agent-load-tester** | `skills/agent-load-tester/SKILL.md` |
+| "check ground truth", "validate eval dataset", "eval preflight", "can my agent answer the eval", "stale ground truth", "current year / YTD ground truth", "time-relative ground truth", "dynamic ground truth", "why did my eval fail", "is the ground truth wrong" | **agent-ground-truth-check** | `skills/agent-ground-truth-check/SKILL.md` |
 | "version", "alias", "rollback", "commit agent", "CI/CD agent", "named version", "production alias", "LIVE version" | **agent-versioning** | Read `skills/agent-ddl/reference/agent-versioning.md` directly — this is a reference doc inside agent-ddl, not a standalone skill |
 
 ---
@@ -165,6 +167,10 @@ Ship (high accuracy, no regressions, meets latency SLA at target users)
 
     agent-feedback-analyzer ─── (read-only triage of CoWork thumbs up/down)
       │ feeds diagnostic insights back to any stage above
+
+    agent-ground-truth-check ────── (pre: before every eval launch; post: after every run, before failure analysis)
+      pre: ask "check the ground truth?" → resolve <EVAL_TABLE>_RESOLVED → launch on it
+      post: check failing rows → CLEAN (proceed) / GT_ISSUES (repair) / BLOCKED (fix)
 ```
 
 **You can enter anywhere.** Have an existing agent? Jump to agent-evaluation. Already have a baseline? Go straight to optimization. Agent in pilot? Start with agent-feedback-analyzer.
@@ -203,13 +209,13 @@ If no: all state is session-local (lost on session end).
 In AUTONOMOUS mode with a clear target ("make my agent as good as possible"):
 
 1. **Detect** → find agent, check state; auto-confirm discovered agent details without re-asking
-2. **Baseline** → run agent-evaluation if no recent eval
+2. **Baseline** → run agent-evaluation if no recent eval. Its Phase 4.0 is the initial ground-truth check (agent-ground-truth-check, `--auto-exclude`): AUTONOMOUS builds rather than repairs, so failing rows sit out and are recorded, including rows the toolkit generated. Every later step (flags, instructions, optimize, GEPA) runs after this check and only refreshes (`--mode skip --if-stale`), keeping its exclusions. After every eval run, `gt_check.py post` runs (`--auto-exclude`) before any failure analysis; only `AGENT_WRONG` rows drive changes.
 3. **Flags** → run agent-model-tester if no flag baseline
 4. **Instructions** → run agent-instruction-optimizer for quick instruction wins
 5. **Optimize** → run agent-optimizer iterations
 6. **GEPA** → switch to agent-gepa-optimizer after 3 rejections
 7. **Stop** → when accuracy target hit or GEPA converges
-8. **Report** → final summary with before/after scores; present winning configuration for operator acceptance before any production overwrite
+8. **Report** → final summary with before/after scores (raw and adjusted), plus the ground-truth repair list from `<EVAL_TABLE>_GT_ISSUES` (pre and post rows; excluded rows and why, open warnings); present winning configuration for operator acceptance before any production overwrite
 
 Halt conditions:
 - Accuracy target reached (default 85%, configurable)

@@ -1,5 +1,13 @@
 ### 5.3 Root Cause Analysis by Metric
 
+<!-- agent-ground-truth-check -->
+## Step 0: Run post first
+
+Before any root-cause analysis, Phase 5.0 (`gt_check.py post`) must have run. Analyze only the rows in `agent_wrong_test_ids` from `/tmp/gt_check_post.json`.
+
+`GT_WRONG`, `JUDGE_FALSE_NEGATIVE`, and `UNVERIFIED` rows never drive agent changes. `semantic_view` route rows go to the SV fix path (Phase 6.1), not here.
+<!-- /agent-ground-truth-check -->
+
 #### Low `answer_correctness`
 
 The agent gives wrong or incomplete answers.

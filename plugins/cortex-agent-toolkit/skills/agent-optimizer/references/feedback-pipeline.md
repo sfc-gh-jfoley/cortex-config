@@ -113,7 +113,7 @@ Remove candidates that match ANY of these criteria:
 |---|---|---|
 | 1 | No `orig_request_id` | Already filtered in Step 1 JOIN |
 | 2 | Test/system users | `request_user = 'SYSTEM'` OR `request_user` in known test user list |
-| 3 | Time-relative queries | `input_query ILIKE ANY ('%last week%', '%yesterday%', '%this month%', '%last month%', '%recently%', '%today%')` |
+| 3 | Time-relative queries without a computable answer | `input_query ILIKE ANY ('%last week%', '%yesterday%', '%this month%', '%last month%', '%recently%', '%today%')` and no `gt_sql` can be written for it. Time-relative questions are the ones users ask most: when the answer can be computed, promote them as dynamic rows (Workflow C) instead of excluding them <!-- agent-ground-truth-check --> |
 | 4 | Already in eval table | `input_query IN (SELECT INPUT_QUERY FROM <EVAL_TABLE>)` — deduplicate |
 | 5 | Vague negative (no message) | `is_positive = FALSE AND feedback_message IS NULL AND categories IS NULL` |
 | 6 | Multi-turn context-dependent | `input_query ILIKE ANY ('%what about%', '%and for%', '%same but%', '%also show%')` — relies on prior turn |
@@ -166,6 +166,14 @@ For each approved candidate:
 - Run the query against the underlying tables to determine the correct answer
 - If unclear: **ASK the user** what the correct answer should be
 - Format: `{"ground_truth_output": "<correct answer>"}`
+
+<!-- agent-ground-truth-check -->
+**Time-relative questions (either feedback type):** write a dynamic row instead of a literal answer.
+The independently validated query becomes `gt_sql`, the answer sentence becomes `gt_template`, and
+`ground_truth_output` holds a rubric fallback. Format and rules:
+`../../agent-ground-truth-check/references/gt-schema.md`. Step 2 validates the SQL and template, not one
+day's number.
+<!-- /agent-ground-truth-check -->
 
 ### Step 2: Independently Validate Before Insertion (mandatory)
 
@@ -246,7 +254,7 @@ For legacy rows lacking a review manifest, apply Workflow C Step 2 before split 
 | GT is correct and complete | Authoritative source evidence independently confirms every assertion | PASS — ready for split assignment |
 | GT is ambiguous | Multiple valid interpretations | REWRITE — make GT more specific |
 | GT is wrong | Agent is actually correct, GT was written from bad feedback | DELETE — remove the row |
-| GT is stale | Underlying data changed since feedback was given | UPDATE — refresh GT with current data |
+| GT is stale | Underlying data changed since feedback was given | UPDATE — refresh GT with current data. If the question is time-relative, convert the row to `gt_mode: dynamic` so it can't go stale again <!-- agent-ground-truth-check --> |
 
 ### Step 4: Report
 

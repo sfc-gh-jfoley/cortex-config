@@ -140,6 +140,14 @@ If a recent baseline exists in `optimization_log.md` (within 24h, no agent chang
 reuse it. Otherwise run a fresh DEV eval using `EXECUTE_AI_EVALUATION` on the full
 DEV split:
 
+<!-- agent-ground-truth-check -->
+Ground truth first (`../agent-ground-truth-check/SKILL.md`): if `metadata.yaml` has no `gt_check_mode`,
+run the branch once (triage, ask `GT-CHECK-PRE-ASK`, `pre --mode <chosen>`) and record it;
+otherwise run `pre --mode skip --if-stale`. Reuse a recent baseline only if it was scored on the
+current `resolve.epoch`. The baseline config's `dataset.table_name` reads `<EVAL_TABLE>_RESOLVED`
+(or a DEV view over it), never the source table.
+<!-- /agent-ground-truth-check -->
+
 ```sql
 CALL EXECUTE_AI_EVALUATION('START',
   OBJECT_CONSTRUCT('run_name', 'instr_opt_baseline'),
@@ -152,7 +160,21 @@ with `source='baseline'`.
 
 ### Step 1.4: Analyze Failures
 
-Pull per-question scores and group by failure pattern:
+<!-- agent-ground-truth-check -->
+Run `post` on the baseline run before grouping failures (`../agent-ground-truth-check`):
+
+```bash
+uv run python scripts/gt_check.py post --connection <CONNECTION> \
+  --eval-table <DATABASE>.<SCHEMA>.<EVAL_TABLE> --agent <DATABASE>.<SCHEMA>.<AGENT_NAME> \
+  --run-name instr_opt_baseline \
+  [--auto-exclude] --report-file post_baseline.json
+```
+
+Gate `GT-CHECK-POST-ASK`: ask once (INTERACTIVE) or always run (AUTONOMOUS).
+`GT_WRONG` rows go to the final report's repair list, never into mutation prompts.
+<!-- /agent-ground-truth-check -->
+
+Pull per-question scores for `agent_wrong_test_ids` from the post report and group by failure pattern:
 
 ```sql
 SELECT INPUT, EVAL_AGG_SCORE, TEST_CATEGORY, METRIC_NAME
@@ -164,7 +186,7 @@ ORDER BY EVAL_AGG_SCORE ASC;
 ```
 
 Group failures by pattern (wrong numbers, wrong tool selection, bad formatting,
-hallucination, routing failures). Write summary to
+hallucination, routing failures), restricted to `agent_wrong_test_ids`. Write summary to
 `<WORKSPACE_ROOT>/<AGENT_DIR>/failure_context.json`. This feeds mutation prompts
 in Phase 3.
 
@@ -293,14 +315,16 @@ FROM SPECIFICATION $$<contents of candidate_spec_<N>.json>$$;
 ### Step 4.4: Sample Mini-Batch
 
 Create a stratified batch view — proportional sample per TEST_CATEGORY, rotating
-questions across trials to avoid overfitting to a fixed subset:
+questions across trials to avoid overfitting to a fixed subset. It samples
+`<EVAL_TABLE>_RESOLVED`; run `pre --mode skip --if-stale` (`agent-ground-truth-check`) before each
+trial so dynamic answers are current:
 
 ```sql
 CREATE OR REPLACE VIEW <DATABASE>.<SCHEMA>.INSTR_OPT_BATCH_<N> AS
 WITH category_counts AS (
     SELECT TEST_CATEGORY,
            GREATEST(1, CEIL(COUNT(*) * 0.40)) AS cat_sample_size
-    FROM <DATABASE>.<SCHEMA>.<EVAL_TABLE>
+    FROM <DATABASE>.<SCHEMA>.<EVAL_TABLE>_RESOLVED
     WHERE SPLIT = '<DEV_SPLIT_VALUE>'
     GROUP BY TEST_CATEGORY
 ),
@@ -309,7 +333,7 @@ ranked AS (
            ROW_NUMBER() OVER (
                PARTITION BY t.TEST_CATEGORY ORDER BY RANDOM(<N>)
            ) AS rn
-    FROM <DATABASE>.<SCHEMA>.<EVAL_TABLE> t
+    FROM <DATABASE>.<SCHEMA>.<EVAL_TABLE>_RESOLVED t
     WHERE t.SPLIT = '<DEV_SPLIT_VALUE>'
 )
 SELECT r.*
@@ -409,6 +433,11 @@ FROM SPECIFICATION $$<winning_spec>$$;
 Run the full DEV split (all `RUNS_PER_SPLIT` runs from `metadata.yaml`) against
 `<AGENT_NAME>_INSTR_WINNER`. Insert results into `<AGENT_NAME>_QUESTION_MANIFEST`
 and `OPT_QUESTION_HISTORY` with `source='tpe_final'`.
+
+<!-- agent-ground-truth-check -->
+Re-resolve first (`pre --mode skip --if-stale`). If the epoch differs from the Step 1.3 baseline's
+(`GT-CHECK-EPOCH-CHANGE`), re-run the baseline on the current epoch so Step 5.4 compares like with like.
+<!-- /agent-ground-truth-check -->
 
 ### Step 5.4: Present Results Summary
 
