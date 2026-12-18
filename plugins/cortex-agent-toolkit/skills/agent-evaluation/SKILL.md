@@ -504,7 +504,7 @@ rubrics score `0.0` because the judge cannot match data tables against structura
 > data rows. Use this interactive review when a person should look at the values side by side.
 <!-- /agent-ground-truth-check -->
 
-> ⚠️ **Why this matters**: GT text is often written as assumptions about data, not derived from running the actual SQL. In the SIEBIS commerce run, 7/20 GT outputs were factually wrong (wrong ranking, wrong country, wrong direction of comparison). The agent scored 0% on those questions even when its answers were correct. Correcting the GT brought the score to 100% with zero agent instruction changes.
+> ⚠️ **Why this matters**: GT text is often written as assumptions about data, not derived from running the actual SQL. In one commerce eval run, 7/20 GT outputs were factually wrong (wrong ranking, wrong country, wrong direction of comparison). The agent scored 0% on those questions even when its answers were correct. Correcting the GT brought the score to 100% with zero agent instruction changes.
 
 **Step 1** — Identify rows with executable SQL:
 

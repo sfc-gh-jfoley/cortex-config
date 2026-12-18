@@ -115,7 +115,7 @@ uv run python scripts/collect_metrics.py --side agent --run-file <OUT>/agent_loa
    - Run each rewritten query once on the interactive warehouse and drop any that error from the IWH config.
    - Write `<OUT>/configs.json`, smallest config first.
 2. Dry run, then the real run. Before warmup, sql_replay `EXPLAIN`s every distinct SQL and drops
-   queries that no longer compile. Eval SQL goes stale as views change; DISH_AGENT lost 15% of traffic
+   queries that no longer compile. Eval SQL goes stale as views change; one production agent lost 15% of traffic
    to `invalid identifier`. Report the dropped share. Sessions use the agent's DB.SCHEMA so unqualified
    names resolve (`--context-schema` overrides).
 ```bash

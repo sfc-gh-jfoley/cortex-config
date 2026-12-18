@@ -20,7 +20,7 @@ SQL arrival/s = questions/s × sql_calls_per_question
 concurrent SQL (Little's law) = SQL arrival/s × sql_s_per_call
 ```
 
-Example, DISH_AGENT (1.6 SQL calls, 37.6s/question, 1.6s/call, pause 0): 200 users ≈ 8.5 SQL/s ≈ 14
+Example, a production agent (1.6 SQL calls, 37.6s/question, 1.6s/call, pause 0): 200 users ≈ 8.5 SQL/s ≈ 14
 concurrent queries. Sizing should target 14, not 200. With a 30s pause the rate drops by about 45%.
 
 **Consequence:** a faster model (Side 1 win) shortens `question_s` and *raises* SQL pressure. After a

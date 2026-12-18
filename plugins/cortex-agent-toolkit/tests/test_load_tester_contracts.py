@@ -20,7 +20,7 @@ lt = load("lt_common")
 
 
 class LoadModelContracts(unittest.TestCase):
-    def test_dish_agent_example(self):
+    def test_methodology_example(self):
         # Methodology example: 200 users, 1.6 calls, 37.6s/q, no pause, 1.6s/call -> ~8.5 qps, ~13.6 concurrent
         m = lt.LoadModel(200, 1.6, 37.6, 0, 1.6)
         self.assertAlmostEqual(m.sql_arrival_qps, 8.51, places=2)

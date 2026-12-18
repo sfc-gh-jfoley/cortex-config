@@ -23,8 +23,9 @@ paid for. **Post** runs after the run, before anyone diagnoses a failure: for ea
 answers **is the ground truth wrong, or the agent?**
 
 Two failure classes motivate it, both seen in real runs: ground truth that was wrong when written
-(SIEBIS: 7 of 20 answers wrong; fixing them took the score to 100% with no agent change), and ground
-truth or SQL that rotted later (DISH_AGENT: 15% of eval SQL failed with `invalid identifier`).
+(one commerce eval: 7 of 20 answers wrong; fixing them took the score to 100% with no agent change),
+and ground truth or SQL that rotted later (one production agent: 15% of eval SQL failed with
+`invalid identifier`).
 Time-relative questions ("revenue for the current year") rot by design: a literal answer is right
 on the day it is written and wrong once data lands or the period rolls over.
 
